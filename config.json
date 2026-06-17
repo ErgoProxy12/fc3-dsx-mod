@@ -1,0 +1,127 @@
+{
+  "_comment": "Настройки мода FC3 -> DSX. Адреса памяти ВЕРСИЕ-ЗАВИСИМЫ: если магазины не читаются (режим --watch покажет 0/мусор), их нужно заново найти в Cheat Engine и вписать сюда. Смотри README раздел 'Проверка адресов'.",
+
+  "dsx": {
+    "host": "127.0.0.1",
+    "port": 6969,
+    "controller_index": 0
+  },
+
+  "process": {
+    "_comment": "FC3 DX11 = farcry3_d3d11.exe, DX9 = farcry3.exe. Перебираются по очереди.",
+    "names": ["farcry3_d3d11.exe", "farcry3.exe"],
+    "pointer_size": 4
+  },
+
+  "loop": {
+    "poll_hz": 120,
+    "shot_pulse_ms": 60,
+    "auto_hold_ms": 130
+  },
+
+  "memory": {
+    "_comment": "base = module_base + base_offset (hex-строка). Затем многоуровневый указатель: читаем u32 по base, идём по offsets, последний offset не разыменовываем — по нему читаем значение. Источник адресов: github.com/Cr0mb/Far-Cry-3-Memory-Editor (билд v1.05). offsets — список hex-строк.",
+    "magazines": {
+      "pistol":  { "base": "0x0284F620", "offsets": ["0x4", "0xE8", "0x20", "0xF0", "0x0",  "0x10"] },
+      "smg":     { "base": "0x0284F620", "offsets": ["0x4", "0xE8", "0x20", "0xF0", "0x10", "0x10"] },
+      "lmg":     { "base": "0x0284F620", "offsets": ["0x4", "0xE8", "0x20", "0xF0", "0x4",  "0x10"] },
+      "rpg":     { "base": "0x0284F620", "offsets": ["0x4", "0xE8", "0x20", "0xF0", "0x18", "0x10"] },
+      "shotgun": { "base": "0x02829490", "offsets": ["0x4", "0x38", "0x4", "0x4C", "0x0", "0x14", "0x10"] },
+      "rifle":   { "base": "0x02829490", "offsets": ["0x4", "0x38", "0x4", "0x4C", "0x0", "0xC",  "0x10"] },
+      "sniper":  { "base": "0x02829490", "offsets": ["0x4", "0x38", "0x4", "0x4C", "0x0", "0x8",  "0x10"] }
+    }
+  },
+
+  "_profiles_comment": "Профиль КЛАССА оружия (запасной, если weapon_overrides не сработал). weapon=[start 2-7, end 3-8, strength 1-8] — сопротивление R2 в покое. pulse 0-255 — сила импульса на одиночный выстрел. auto=true — непрерывная вибрация очереди auto_vibration=[start 1-9, amplitude 1-8, frequency 1-40].",
+  "profiles": {
+    "pistol":  { "weapon": [3, 6, 5], "pulse": 200, "auto": false },
+    "smg":     { "weapon": [2, 5, 4], "pulse": 150, "auto": true,  "auto_vibration": [1, 7, 20] },
+    "lmg":     { "weapon": [2, 6, 5], "pulse": 180, "auto": true,  "auto_vibration": [1, 8, 16] },
+    "rpg":     { "weapon": [4, 8, 8], "pulse": 255, "auto": false },
+    "shotgun": { "weapon": [4, 8, 8], "pulse": 255, "auto": false },
+    "rifle":   { "weapon": [3, 7, 6], "pulse": 200, "auto": true,  "auto_vibration": [1, 7, 14] },
+    "sniper":  { "weapon": [5, 8, 8], "pulse": 255, "auto": false }
+  },
+  "default_profile": { "weapon": [3, 6, 5], "pulse": 200, "auto": false },
+
+  "reload": {
+    "_comment": "Эффект перезарядки: срабатывает когда магазин активного оружия ВЫРОС. mode + params, длительность ms.",
+    "enabled": true,
+    "mode": "SLOPE_FEEDBACK",
+    "params": [2, 8, 6, 2],
+    "duration_ms": 500
+  },
+
+  "aim": {
+    "_comment": "L2 при прицеливании. source='xinput' (по умолчанию) — читает зажатие L2 прямо с геймпада, БЕЗ адресов и CE: L2 нажат сильнее threshold -> на L2 эффект effect. source='memory' — старый способ по адресу ADS (base/offsets). threshold 0-255.",
+    "enabled": true,
+    "source": "xinput",
+    "threshold": 30,
+    "effect": { "mode": "FEEDBACK", "params": [3, 7] },
+    "base": "0x0",
+    "offsets": ["0x0"],
+    "aiming_when_nonzero": true
+  },
+
+  "left_trigger": {
+    "_comment": "Эффект на L2, когда НЕ целишься. По умолчанию OFF.",
+    "mode": "OFF",
+    "params": []
+  },
+
+  "weapon_id": {
+    "_comment": "Опционально: адрес текущего оружия для профилей под КОНКРЕТНЫЙ ствол. type='string' -> читаем имя оружия строкой (в CE ищется строковым сканом, напр. 'ak47'); type='int' -> числовой ID. Включи enabled=true и впиши base/offsets. Ключи в weapon_overrides должны совпадать с тем, что показывает --watch.",
+    "enabled": false,
+    "type": "string",
+    "max_len": 24,
+    "base": "0x0",
+    "offsets": ["0x0"]
+  },
+
+  "_overrides_comment": "Профили под КОНКРЕТНОЕ оружие, настроены под задокументированные характеристики FC3: режим огня (auto/одиночный), скорострельность RPM -> частота вибрации очереди (auto_vibration freq), отдача/калибр -> сила импульса (pulse) и сопротивление (weapon). Перекрывают профиль класса, когда weapon_id включён. weapon=[start 2-7, end 3-8, strength 1-8], pulse 0-255, auto_vibration=[start 1-9, amplitude 1-8, frequency 1-40].",
+  "weapon_overrides": {
+    "1911":        { "weapon": [3, 6, 5], "pulse": 195, "auto": false },
+    "6p9":         { "weapon": [3, 5, 4], "pulse": 160, "auto": false },
+    "deserteagle": { "weapon": [4, 7, 7], "pulse": 245, "auto": false },
+
+    "a2000":   { "weapon": [2, 5, 4], "pulse": 150, "auto": true, "auto_vibration": [1, 6, 20] },
+    "bizon":   { "weapon": [2, 5, 4], "pulse": 150, "auto": true, "auto_vibration": [1, 6, 14] },
+    "mp5":     { "weapon": [2, 5, 4], "pulse": 155, "auto": true, "auto_vibration": [1, 6, 17] },
+    "skorpion":{ "weapon": [2, 4, 3], "pulse": 135, "auto": true, "auto_vibration": [1, 5, 24] },
+    "vector":  { "weapon": [2, 4, 3], "pulse": 135, "auto": true, "auto_vibration": [1, 5, 28] },
+
+    "ace":   { "weapon": [3, 6, 5], "pulse": 190, "auto": true, "auto_vibration": [1, 7, 15] },
+    "ak47":  { "weapon": [3, 7, 6], "pulse": 215, "auto": true, "auto_vibration": [1, 8, 12] },
+    "f1":    { "weapon": [3, 7, 7], "pulse": 220, "auto": true, "auto_vibration": [1, 8, 13] },
+    "ms16":  { "weapon": [4, 7, 6], "pulse": 205, "auto": false },
+    "p416":  { "weapon": [3, 6, 5], "pulse": 190, "auto": true, "auto_vibration": [1, 7, 16] },
+    "stg90": { "weapon": [3, 6, 5], "pulse": 190, "auto": true, "auto_vibration": [1, 7, 15] },
+
+    "1887":   { "weapon": [4, 8, 8], "pulse": 250, "auto": false },
+    "m133":   { "weapon": [4, 8, 8], "pulse": 255, "auto": false },
+    "spas12": { "weapon": [4, 7, 7], "pulse": 240, "auto": false },
+
+    "mkg":  { "weapon": [2, 6, 5], "pulse": 185, "auto": true, "auto_vibration": [1, 8, 16] },
+    "pkm":  { "weapon": [2, 7, 6], "pulse": 205, "auto": true, "auto_vibration": [1, 8, 13] },
+    "u100": { "weapon": [2, 6, 5], "pulse": 180, "auto": true, "auto_vibration": [1, 7, 11] },
+
+    "m700": { "weapon": [5, 8, 8], "pulse": 250, "auto": false },
+    "svd":  { "weapon": [4, 7, 7], "pulse": 235, "auto": false },
+    "z93":  { "weapon": [6, 8, 8], "pulse": 255, "auto": false },
+
+    "bow":          { "weapon": [4, 8, 7], "pulse": 100, "auto": false },
+    "flamethrower": { "weapon": [2, 6, 4], "pulse": 110, "auto": true, "auto_vibration": [1, 6, 32] },
+    "flaregun":     { "weapon": [4, 7, 6], "pulse": 220, "auto": false },
+    "gl94":         { "weapon": [5, 8, 8], "pulse": 255, "auto": false },
+    "repairtool":   { "weapon": [2, 5, 3], "pulse": 70,  "auto": true, "auto_vibration": [1, 4, 24] },
+    "rpg7":         { "weapon": [4, 8, 8], "pulse": 255, "auto": false },
+
+    "amr":      { "weapon": [6, 8, 8], "pulse": 255, "auto": false },
+    "bull":     { "weapon": [4, 8, 8], "pulse": 255, "auto": false },
+    "bushman":  { "weapon": [3, 6, 5], "pulse": 185, "auto": true, "auto_vibration": [1, 7, 16] },
+    "cannon":   { "weapon": [4, 7, 7], "pulse": 245, "auto": false },
+    "ripper":   { "weapon": [2, 6, 5], "pulse": 185, "auto": true, "auto_vibration": [1, 8, 16] },
+    "shadow":   { "weapon": [3, 5, 4], "pulse": 160, "auto": false },
+    "shredder": { "weapon": [2, 4, 3], "pulse": 135, "auto": true, "auto_vibration": [1, 5, 28] }
+  }
+}
