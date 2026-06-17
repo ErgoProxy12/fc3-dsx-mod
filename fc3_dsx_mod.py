@@ -131,13 +131,17 @@ class XInputReader:
         if self._x is None:
             LOG.warning("XInput недоступен — прицеливание L2 выключено.")
 
-    def left_trigger(self):
+    def triggers(self):
+        """(left, right) 0-255, либо (None, None) если пада нет."""
         if self._x is None:
-            return None
+            return None, None
         st = _XINPUT_STATE()
         if self._x.XInputGetState(self.index, ctypes.byref(st)) == 0:
-            return st.Gamepad.bLeftTrigger
-        return None
+            return st.Gamepad.bLeftTrigger, st.Gamepad.bRightTrigger
+        return None, None
+
+    def left_trigger(self):
+        return self.triggers()[0]
 
 
 # --- Чтение памяти Far Cry 3 --------------------------------------------------
@@ -339,7 +343,15 @@ class ModWorker(threading.Thread):
         aim_nonzero = aim.get("aiming_when_nonzero", True)
         aim_mode = _MODE_BY_NAME.get(aim.get("effect", {}).get("mode", "FEEDBACK"), TM_FEEDBACK)
         aim_params = aim.get("effect", {}).get("params", [])
-        aim_xinput = XInputReader(cfg["dsx"]["controller_index"]) if (aim_on and aim_source == "xinput") else None
+
+        fire = cfg.get("fire", {})
+        fire_source = fire.get("source", "xinput")     # "xinput" (надёжно) | "memory" (по адресам)
+        fire_threshold = fire.get("threshold", 30)
+
+        # один XInput-ридер на оба курка (если он где-то нужен)
+        pad = None
+        if (fire_source == "xinput") or (aim_on and aim_source == "xinput"):
+            pad = XInputReader(cfg["dsx"]["controller_index"])
 
         lt = cfg["left_trigger"]
         left_mode = _MODE_BY_NAME.get(lt.get("mode", "OFF"), TM_OFF)
@@ -375,20 +387,22 @@ class ModWorker(threading.Thread):
                 break
             time.sleep(2.0)
 
-        prev = {}
+        prev = {}            # memory-режим: пред. значение магазина
+        prev_fire = {}       # xinput-режим: база, пока зажат R2 (детект типа оружия)
         active = None
         pulse_until = 0.0
         reload_until = 0.0
         last_state = None
-        dead_ticks = 0
         was_paused = False
+        was_firing = False
+        empty_misses = 0
 
         while not self._stop.is_set():
             if self._pause.is_set():
                 was_paused = True
                 time.sleep(0.05)
                 continue
-            if was_paused:                 # после паузы заставим переслать состояние
+            if was_paused:
                 was_paused = False
                 last_state = None
 
@@ -401,79 +415,110 @@ class ModWorker(threading.Thread):
                     self.status = "Ожидание Far Cry 3…"
                     time.sleep(2.0)
                     continue
+
+            lt = rt = None
+            if pad is not None:
+                lt, rt = pad.triggers()
+            firing_input = (fire_source == "xinput") and (rt is not None) and (rt > fire_threshold)
+
+            # читаем магазины: vals для логики, ok для живости
+            vals = {}
+            for cls, ptr in mags.items():
+                v = mem.read_value(ptr["base"], ptr["offsets"])
+                if v is not None and v <= 1000:
+                    vals[cls] = v
+            self.mag_ok = set(vals.keys())
             self.attached = True
 
-            shot = False
-            cur_active_val = None
-            ok_set = set()
-            for cls, ptr in mags.items():
-                val = mem.read_value(ptr["base"], ptr["offsets"])
-                if val is None or val > 1000:
-                    continue
-                ok_set.add(cls)
-                old = prev.get(cls)
-                if old is not None:
-                    if val < old and (old - val) <= 50:
-                        shot = True
-                        active = cls
-                        cur_active_val = val
-                    elif val > old and cls == active and reload_on:
-                        reload_until = now + reload_secs
-                prev[cls] = val
-            self.mag_ok = ok_set
-
-            if ok_set:
-                dead_ticks = 0
+            # живость: давно нет валидных чтений -> отцепимся для переподключения.
+            # ВАЖНО: курки тут НЕ сбрасываем (это и вызывало мигание).
+            if vals:
+                empty_misses = 0
             else:
-                dead_ticks += 1
-                if dead_ticks > cfg["loop"]["poll_hz"]:
-                    self.status = "Ожидание Far Cry 3…"
+                empty_misses += 1
+                if empty_misses > cfg["loop"]["poll_hz"] * 5:
                     mem.detach()
                     prev.clear()
-                    active = None
-                    last_state = None
-                    dead_ticks = 0
-                    dsx.reset()
-                    time.sleep(1.0)
-                    continue
+                    prev_fire.clear()
+                    empty_misses = 0
+                    time.sleep(0.5)
 
-            if active is not None and cur_active_val is None:
-                cur_active_val = prev.get(active)
+            cur_val = None
+            if fire_source == "xinput":
+                # тип оружия определяем по тому, чей магазин падает ПОКА зажат R2
+                if firing_input:
+                    for cls, v in vals.items():
+                        old = prev_fire.get(cls)
+                        if old is not None and v < old and (old - v) <= 50:
+                            active = cls
+                        prev_fire[cls] = v
+                else:
+                    prev_fire.clear()
+                if active is not None:
+                    cur_val = vals.get(active)
+                prof = profile_for(active)
+                is_auto = bool(prof.get("auto", False))
+                if firing_input and not was_firing and not is_auto:
+                    pulse_until = now + pulse_secs
+                was_firing = firing_input
 
-            prof = profile_for(active)
-            is_auto = bool(prof.get("auto", False))
-            if shot:
-                pulse_until = now + (auto_hold_secs if is_auto else pulse_secs)
-
-            if now < reload_until:
-                right = ("RELOAD",)
-            elif active is not None and cur_active_val == 0:
-                right = ("EMPTY",)
-            elif now < pulse_until and is_auto:
-                right = ("AUTO", tuple(prof.get("auto_vibration", [1, 7, 16])))
-            elif now < pulse_until:
-                right = ("PULSE", int(prof["pulse"]))
+                if active is None and not firing_input:
+                    right = ("OFF",)                          # меню/нет оружия -> курок свободен
+                elif active is not None and cur_val == 0:
+                    right = ("EMPTY",)
+                elif firing_input and is_auto:
+                    right = ("AUTO", tuple(prof.get("auto_vibration", [1, 7, 16])))
+                elif (not is_auto) and now < pulse_until:
+                    right = ("PULSE", int(prof["pulse"]))
+                else:
+                    right = ("REST", tuple(prof["weapon"]))
             else:
-                right = ("REST", tuple(prof["weapon"]))
+                # memory-режим (по-выстрельно): нужен точный адрес магазина
+                shot = False
+                for cls, v in vals.items():
+                    old = prev.get(cls)
+                    if old is not None:
+                        if v < old and (old - v) <= 50:
+                            shot = True
+                            active = cls
+                            cur_val = v
+                        elif v > old and cls == active and reload_on:
+                            reload_until = now + reload_secs
+                    prev[cls] = v
+                if active is not None and cur_val is None:
+                    cur_val = prev.get(active)
+                prof = profile_for(active)
+                is_auto = bool(prof.get("auto", False))
+                if shot:
+                    pulse_until = now + (auto_hold_secs if is_auto else pulse_secs)
+                if now < reload_until:
+                    right = ("RELOAD",)
+                elif active is not None and cur_val == 0:
+                    right = ("EMPTY",)
+                elif now < pulse_until and is_auto:
+                    right = ("AUTO", tuple(prof.get("auto_vibration", [1, 7, 16])))
+                elif now < pulse_until:
+                    right = ("PULSE", int(prof["pulse"]))
+                else:
+                    right = ("REST", tuple(prof["weapon"]))
+
+            self.status = f"В игре · {active}" if active else "В игре"
 
             left = ("REST", left_mode, tuple(left_params))
             if aim_on:
                 if aim_source == "xinput":
-                    val_lt = aim_xinput.left_trigger()
-                    aiming = val_lt is not None and val_lt > aim_threshold
+                    aiming = (lt is not None) and (lt > aim_threshold)
                 else:
                     av = mem.read_value(aim["base"], aim["offsets"])
                     aiming = (av not in (None, 0)) if aim_nonzero else (av == 0)
                 if aiming:
                     left = ("AIM", aim_mode, tuple(aim_params))
 
-            self.status = f"В игре · {active}" if active else "В игре"
-
             state = (left, right)
             if state != last_state:
                 if right[0] == "RELOAD":
                     ri = dsx.instr(TRIGGER_RIGHT, reload_mode, *reload_params)
-                elif right[0] == "EMPTY":
+                elif right[0] in ("EMPTY", "OFF"):
                     ri = dsx.instr(TRIGGER_RIGHT, TM_OFF)
                 elif right[0] == "AUTO":
                     ri = dsx.instr(TRIGGER_RIGHT, TM_VIBRATION, *right[1])
@@ -688,8 +733,12 @@ def run_tray(cfg, src_path, dst_path):
 
     def on_quit(icon, item):
         worker.stop()
-        worker.join(timeout=3)
-        icon.stop()
+        worker.join(timeout=2)      # даём воркеру сбросить курки к профилю DSX
+        try:
+            icon.stop()
+        except Exception:
+            pass
+        os._exit(0)                 # гарантированно закрываем процесс
 
     menu = pystray.Menu(
         pystray.MenuItem(lambda item: worker.status, None, enabled=False),
@@ -788,6 +837,13 @@ def main():
     elif args.run:
         run_mod(cfg)
     else:
+        lock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            lock.bind(("127.0.0.1", 50613))   # уже запущено? тогда bind упадёт
+            lock.listen(1)
+        except OSError:
+            _tray_error("FC3 DSX Mod уже запущен (значок у часов). Вторую копию запускать не нужно.")
+            return
         run_tray(cfg, load_path, write_path)
 
 
